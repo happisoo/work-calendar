@@ -4780,13 +4780,6 @@ function App() {
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setIsSyncModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold"
-                >
-                  닫기
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     setIsSyncModalOpen(false);
                     handleGoogleLogin();
@@ -4794,6 +4787,13 @@ function App() {
                   className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-xs"
                 >
                   구글 로그인 (기기간 동기화) 진행하기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSyncModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold"
+                >
+                  닫기
                 </button>
               </div>
             </div>
