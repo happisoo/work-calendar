@@ -368,23 +368,6 @@ const DEFAULT_CAL_STATE = () => ({
   annualLeaveByYear: {}
 });
 
-const loadInitialCalendarState = () => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_UNIFIED) || localStorage.getItem('work_calendar_2027_v6');
-    if (raw) {
-      const normalized = normalizeCalState(JSON.parse(raw));
-      if (normalized) return normalized;
-    }
-  } catch (e) {}
-  return DEFAULT_CAL_STATE();
-};
-
-const hasUserData = (state) =>
-  (state.tasks && state.tasks.length > 0) ||
-  Object.keys(state.leaves || {}).length > 0 ||
-  Object.keys(state.customHolidays || {}).length > 0 ||
-  Object.keys(state.annualLeaveByYear || {}).length > 0;
-
 function App() {
   const systemToday = useMemo(() => getSystemToday(), []);
   const todayKey = formatDateKey(systemToday);
@@ -397,7 +380,7 @@ function App() {
   const fileInputRef = useRef(null);
   const backupTextareaRef = useRef(null);
 
-  const [calState, setCalState] = useState(() => loadInitialCalendarState());
+  const [calState, setCalState] = useState(() => DEFAULT_CAL_STATE());
 
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
@@ -528,6 +511,26 @@ function App() {
   useEffect(() => {
     if (!FB) return;
     const unsub = FB.onAuthStateChanged(FB.auth, (user) => {
+      // 계정 변경이나 로그아웃 시 이전 계정의 데이터·캐시가 남지 않도록 먼저 초기화
+      setCalState(DEFAULT_CAL_STATE());
+      setUndoStack([]);
+      setRedoStack([]);
+      try {
+        localStorage.removeItem(STORAGE_KEY_UNIFIED);
+        localStorage.removeItem('work_calendar_2027_v6');
+        localStorage.removeItem(STORAGE_KEY_LINKED_UID);
+      } catch (e) {}
+
+      if (user) {
+        try {
+          const perUserRaw = localStorage.getItem(`${STORAGE_KEY_UNIFIED}_${user.uid}`);
+          if (perUserRaw) {
+            const normalized = normalizeCalState(JSON.parse(perUserRaw));
+            if (normalized) setCalState(normalized);
+          }
+        } catch (e) {}
+      }
+
       setAuthUser(user || null);
       setAuthReady(true);
     });
@@ -558,11 +561,18 @@ function App() {
 
   const handleLogout = async () => {
     if (!FB) return;
-    const ok = window.confirm('로그아웃할까요?\n이 기기에 있는 일정은 그대로 남고, 로그아웃 후에는 동기화가 중단됩니다.');
+    const ok = window.confirm('로그아웃할까요?\n클라우드에 저장된 일정은 안전하게 보관되며, 화면은 빈 캘린더로 초기화됩니다.');
     if (!ok) return;
     try {
+      const prevUid = authUser?.uid;
       await FB.signOut(FB.auth);
-      showToast('로그아웃되었습니다.');
+      if (prevUid) {
+        try { localStorage.removeItem(`${STORAGE_KEY_UNIFIED}_${prevUid}`); } catch (e) {}
+      }
+      setCalState(DEFAULT_CAL_STATE());
+      setUndoStack([]);
+      setRedoStack([]);
+      showToast('로그아웃되어 캘린더가 초기화되었습니다.');
     } catch (e) {
       showToast('로그아웃 중 오류가 발생했습니다.');
     }
@@ -583,12 +593,8 @@ function App() {
     lastCloudJsonRef.current = null;
     setSyncStatus('loading');
 
-    const markLinked = () => {
-      try { localStorage.setItem(STORAGE_KEY_LINKED_UID, uid); } catch (e) {}
-    };
     const finishReady = () => {
       cloudReadyRef.current = true;
-      markLinked();
       setSyncStatus('saved');
       setLastSyncTime(nowHHMM());
     };
@@ -615,10 +621,13 @@ function App() {
       (snap) => {
         if (isFirst) {
           isFirst = false;
-          const localState = calStateRef.current;
 
           if (!snap.exists()) {
-            uploadNow(localState).then(finishReady).catch(failUpload);
+            const emptyState = DEFAULT_CAL_STATE();
+            setCalState(emptyState);
+            setUndoStack([]);
+            setRedoStack([]);
+            uploadNow(emptyState).then(finishReady).catch(failUpload);
             return;
           }
 
@@ -627,50 +636,17 @@ function App() {
             cloudState = normalizeCalState(JSON.parse(snap.data().payload));
           } catch (e) {}
           if (!cloudState) {
-            uploadNow(localState).then(finishReady).catch(failUpload);
+            const emptyState = DEFAULT_CAL_STATE();
+            setCalState(emptyState);
+            uploadNow(emptyState).then(finishReady).catch(failUpload);
             return;
           }
 
-          const localJson = JSON.stringify(localState);
-          const cloudJson = JSON.stringify(cloudState);
-          lastCloudJsonRef.current = cloudJson;
-
-          if (localJson === cloudJson) {
-            finishReady();
-            return;
-          }
-
-          let linked = null;
-          try { linked = localStorage.getItem(STORAGE_KEY_LINKED_UID); } catch (e) {}
-
-          if (linked === uid || !hasUserData(localState)) {
-            setCalState(cloudState);
-            setUndoStack([]);
-            setRedoStack([]);
-            finishReady();
-            return;
-          }
-
-          const useCloud = window.confirm(
-            '클라우드에 이미 저장된 일정이 있고, 이 기기에도 다른 일정이 있습니다.\n\n' +
-            '[확인] 클라우드 일정을 불러옵니다 (이 기기의 일정은 대체됩니다. ↩ 되돌리기로 복구 가능)\n' +
-            '[취소] 다음 단계로 이동'
-          );
-          if (useCloud) {
-            commitCalendarChange(cloudState);
-            finishReady();
-            showToast('클라우드 일정을 불러왔습니다. 잘못 불러왔다면 ↩ 버튼으로 되돌릴 수 있습니다.');
-          } else {
-            const overwrite = window.confirm(
-              '이 기기의 일정으로 클라우드를 덮어쓸까요?\n(클라우드에 저장돼 있던 기존 일정은 사라집니다)\n\n' +
-              '[취소]를 누르면 로그아웃하고 아무것도 바꾸지 않습니다.'
-            );
-            if (overwrite) {
-              uploadNow(localState).then(finishReady).catch(failUpload);
-            } else {
-              FB.signOut(FB.auth);
-            }
-          }
+          lastCloudJsonRef.current = JSON.stringify(cloudState);
+          setCalState(cloudState);
+          setUndoStack([]);
+          setRedoStack([]);
+          finishReady();
           return;
         }
 
@@ -832,7 +808,7 @@ function App() {
   // ============================================================================
   // 할일 카드 드래그 & 롱프레스(길게 누르기) 날짜 이동 상태
   // ============================================================================
-  const [movingTask, setMovingTask] = useState(null); // { id, title, date, category }
+  const [movingTask, setMovingTask] = useState(null);
   const [dragOverDateKey, setDragOverDateKey] = useState(null);
   const longPressTimerRef = useRef(null);
   const touchStartPosRef = useRef({ x: 0, y: 0 });
@@ -866,7 +842,6 @@ function App() {
     [tasks, commitCalendarChange, showToast]
   );
 
-  // 전역 터치 드래그 이동 & 드롭 감지 (모바일에서 길게 누른 뒤 손가락을 끌어서 놓을 때)
   useEffect(() => {
     if (!movingTask) return;
 
@@ -910,10 +885,11 @@ function App() {
   }, [toastMessage]);
 
   useEffect(() => {
+    if (!authUser) return;
     try {
-      localStorage.setItem(STORAGE_KEY_UNIFIED, JSON.stringify(calState));
+      localStorage.setItem(`${STORAGE_KEY_UNIFIED}_${authUser.uid}`, JSON.stringify(calState));
     } catch (e) {}
-  }, [calState]);
+  }, [calState, authUser]);
 
   useEffect(() => {
     try {
@@ -1888,7 +1864,6 @@ function App() {
     if (lines.length === 0) return;
 
     const newItems = lines.map((line, idx) => {
-      // 여러 줄 일괄 입력 시 "제목 | 내용" 구분 지원, 1줄 입력 시 아래 내용칸 텍스트 연결
       let parsedTitle = line;
       let parsedContent = lines.length === 1 ? rawContent : '';
       if (line.includes('|')) {
@@ -2875,7 +2850,6 @@ function App() {
             )}
 
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
-              {/* 길게 누르기 / 드래그 이동 중 배너 */}
               {movingTask && (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] sm:text-xs font-extrabold shadow-xs animate-pulse">
                   <Icon name="move" className="w-3.5 h-3.5 shrink-0" />
@@ -3326,7 +3300,7 @@ function App() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-slate-700">
-                    1. 반복 업무 선택 ({selectedTemplateIds.length}개)
+1. 반복 업무 선택 ({selectedTemplateIds.length}개)
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -3497,11 +3471,11 @@ function App() {
                 </form>
               </div>
 
-              {/* Step 2: 영업일 기준 매월 지정 (1이 안 지워지는 버그 수정 완료) */}
+              {/* Step 2: 영업일 기준 매월 지정 */}
               <div className="space-y-2.5 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-indigo-950">
-                    2. 영업일 기준 매월 지정 (월초·월말·특정일)
+2. 영업일 기준 매월 지정 (월초·월말·특정일)
                   </span>
                   <span className="text-[11px] font-bold text-indigo-600">
                     {businessDayPreviewResult.dateKeys.length}일 추출
