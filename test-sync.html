@@ -508,8 +508,6 @@ function App() {
   // ============================================================================
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(!FB);
-const [authUser, setAuthUser] = useState(null);
-  const [authReady, setAuthReady] = useState(!FB);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
 
   useEffect(() => {
@@ -519,6 +517,7 @@ const [authUser, setAuthUser] = useState(null);
       setIsSyncModalOpen(false);
     }
   }, [authReady, authUser]);
+
   const [syncStatus, setSyncStatus] = useState('local');
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [syncNonce, setSyncNonce] = useState(0);
@@ -4747,7 +4746,8 @@ const [authUser, setAuthUser] = useState(null);
           </div>
         </div>
       )}
-{/* ==================== 기기간 동기화 안내 모달 ==================== */}
+
+      {/* ==================== 기기간 동기화 안내 모달 ==================== */}
       {authReady && !authUser && isSyncModalOpen && (
         <div
           onClick={() => setIsSyncModalOpen(false)}
