@@ -493,7 +493,7 @@ function App() {
   }, [handleUndo, handleRedo]);
 
   // ============================================================================
-  // 클라우드 동기화 (구글 로그인 + Firestore 실시간 자동 동기화)
+  // 클라우드 동기화 (구글 로그인 + Firestore 실시간 자동 동기화 + 데이터 보호 안전장치)
   // ============================================================================
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(!FB);
@@ -513,10 +513,17 @@ function App() {
   const clientIdRef = useRef(Math.random().toString(36).slice(2) + Date.now().toString(36));
   const lastCloudJsonRef = useRef(null);
   const cloudReadyRef = useRef(false);
+  // 안전장치 1용: 클라우드(또는 복구)에 일정/휴가 기록이 1건이라도 존재했는지 추적
+  const cloudHadDataRef = useRef(false);
+  // 안전장치 3용: 사용자가 명시적으로 '전체 초기화'를 승인했을 때만 빈 상태 업로드 허용
+  const explicitResetApprovedRef = useRef(false);
 
   useEffect(() => {
     if (!FB) return;
     const unsub = FB.onAuthStateChanged(FB.auth, (user) => {
+      cloudReadyRef.current = false;
+      cloudHadDataRef.current = false;
+      explicitResetApprovedRef.current = false;
       setCalState(DEFAULT_CAL_STATE());
       setUndoStack([]);
       setRedoStack([]);
@@ -570,6 +577,8 @@ function App() {
     if (!ok) return;
     try {
       const prevUid = authUser?.uid;
+      cloudReadyRef.current = false;
+      cloudHadDataRef.current = false;
       await FB.signOut(FB.auth);
       if (prevUid) {
         try { localStorage.removeItem(`${STORAGE_KEY_UNIFIED}_${prevUid}`); } catch (e) {}
@@ -583,9 +592,76 @@ function App() {
     }
   };
 
+  // [안전장치 3] 전체 초기화 실행 전 자동 JSON 백업 다운로드 + 2단계 확인
+  const triggerAutoBackupDownloadBeforeReset = () => {
+    try {
+      const payloadObj = {
+        appName: 'All_Years_Work_Schedule_Calendar',
+        version: '10.0',
+        exportedAt: new Date().toISOString(),
+        note: '전체 초기화 직전 자동 안전 백업본',
+        data: {
+          tasks,
+          recurringTemplates: templates,
+          categories,
+          customHolidays,
+          leaves,
+          annualLeaveByYear,
+          totalAnnualLeave
+        }
+      };
+      const jsonStr = JSON.stringify(payloadObj, null, 2);
+      const now = new Date();
+      const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+      const fileName = `업무캘린더_초기화직전_자동백업_${stamp}.json`;
+      const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fileName;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        if (link.parentNode) document.body.removeChild(link);
+        URL.revokeObjectURL(blobUrl);
+      }, 1500);
+      return fileName;
+    } catch (e) {
+      return null;
+    }
+  };
+
   const handleResetAllData = async () => {
-    const ok = window.confirm('정말 전체 초기화할까요?\n초기화시 모든 데이터는 삭제됩니다.');
-    if (!ok) return;
+    const accountNotice = authUser?.email ? `\n현재 로그인 계정: ${authUser.email}` : '';
+    const ok1 = window.confirm(
+      `정말 전체 초기화할까요?${accountNotice}\n초기화시 현재 계정의 모든 일정·연차·템플릿 데이터가 삭제됩니다.`
+    );
+    if (!ok1) return;
+
+    const hasAnyData =
+      tasks.length > 0 ||
+      Object.keys(leaves || {}).length > 0 ||
+      Object.keys(customHolidays || {}).length > 0;
+
+    if (hasAnyData) {
+      const savedAutoFile = triggerAutoBackupDownloadBeforeReset();
+      const ok2 = window.confirm(
+        `[최종 확인] 현재 등록된 일정 ${tasks.length}건이 영구 삭제됩니다.\n${
+          savedAutoFile
+            ? `안전을 위해 '${savedAutoFile}' 파일이 자동 다운로드되었습니다.\n`
+            : ''
+        }정말로 전체 초기화를 진행하시겠습니까?`
+      );
+      if (!ok2) {
+        showToast('전체 초기화가 취소되었습니다.');
+        return;
+      }
+    }
+
+    explicitResetApprovedRef.current = true;
+    cloudHadDataRef.current = false;
 
     const emptyState = DEFAULT_CAL_STATE();
     setCalState(emptyState);
@@ -608,25 +684,28 @@ function App() {
     if (FB && authUser) {
       try {
         const ref = FB.doc(FB.db, 'users', authUser.uid, 'calendar', 'main');
+        const emptyJson = JSON.stringify(emptyState);
         await FB.setDoc(ref, {
-          payload: JSON.stringify(emptyState),
+          payload: emptyJson,
           updatedAt: Date.now(),
           clientId: clientIdRef.current
         });
-        lastCloudJsonRef.current = JSON.stringify(emptyState);
+        lastCloudJsonRef.current = emptyJson;
         setLastSyncTime(nowHHMM());
       } catch (err) {
         showToast('로컬 데이터는 초기화되었으나 클라우드 반영 중 오류가 발생했습니다.');
       }
     }
 
+    explicitResetApprovedRef.current = false;
     setIsSettingsModalOpen(false);
-    showToast('전체 초기화가 완료되었습니다.');
+    showToast('전체 초기화가 완료되었습니다. (직전 자동 백업 파일이 다운로드되었습니다)');
   };
 
   useEffect(() => {
     if (!FB || !authUser) {
       cloudReadyRef.current = false;
+      cloudHadDataRef.current = false;
       lastCloudJsonRef.current = null;
       setSyncStatus('local');
       return;
@@ -636,6 +715,7 @@ function App() {
     const ref = FB.doc(FB.db, 'users', uid, 'calendar', 'main');
     let isFirst = true;
     cloudReadyRef.current = false;
+    cloudHadDataRef.current = false;
     lastCloudJsonRef.current = null;
     setSyncStatus('loading');
 
@@ -668,6 +748,7 @@ function App() {
         if (isFirst) {
           isFirst = false;
 
+          // 신규 계정(문서가 아예 없는 경우)에만 초기 빈 문서 생성
           if (!snap.exists()) {
             const emptyState = DEFAULT_CAL_STATE();
             setCalState(emptyState);
@@ -677,15 +758,32 @@ function App() {
             return;
           }
 
+          // [안전장치 2] 기존 문서가 존재할 때 파싱 실패·비정상 데이터면 절대 빈 값으로 덮어쓰지 않음
           let cloudState = null;
           try {
-            cloudState = normalizeCalState(JSON.parse(snap.data().payload));
-          } catch (e) {}
+            const rawPayload = snap.data()?.payload;
+            if (rawPayload) {
+              cloudState = normalizeCalState(JSON.parse(rawPayload));
+            }
+          } catch (e) {
+            cloudState = null;
+          }
+
           if (!cloudState) {
-            const emptyState = DEFAULT_CAL_STATE();
-            setCalState(emptyState);
-            uploadNow(emptyState).then(finishReady).catch(failUpload);
+            cloudReadyRef.current = false;
+            setSyncStatus('error');
+            showToast(
+              '⚠️ 클라우드 데이터 형식을 읽는 중 오류가 발생했습니다. 기존 데이터를 보호하기 위해 자동 저장을 일시 중지했습니다.'
+            );
             return;
+          }
+
+          const hasCloudRecords =
+            (cloudState.tasks && cloudState.tasks.length > 0) ||
+            Object.keys(cloudState.leaves || {}).length > 0 ||
+            Object.keys(cloudState.customHolidays || {}).length > 0;
+          if (hasCloudRecords) {
+            cloudHadDataRef.current = true;
           }
 
           lastCloudJsonRef.current = JSON.stringify(cloudState);
@@ -706,6 +804,13 @@ function App() {
           const nextJson = JSON.stringify(next);
           lastCloudJsonRef.current = nextJson;
           if (nextJson === JSON.stringify(calStateRef.current)) return;
+
+          const hasNextRecords =
+            (next.tasks && next.tasks.length > 0) ||
+            Object.keys(next.leaves || {}).length > 0 ||
+            Object.keys(next.customHolidays || {}).length > 0;
+          cloudHadDataRef.current = hasNextRecords;
+
           setCalState(next);
           setUndoStack([]);
           setRedoStack([]);
@@ -715,6 +820,8 @@ function App() {
         } catch (e) {}
       },
       (err) => {
+        // [안전장치 2] 읽기/연결 오류 시에도 쓰기 잠금 유지
+        cloudReadyRef.current = false;
         setSyncStatus('error');
         showToast(
           err?.code === 'permission-denied'
@@ -732,6 +839,20 @@ function App() {
     const json = JSON.stringify(calState);
     if (json === lastCloudJsonRef.current) return;
 
+    const currentHasRecords =
+      (calState.tasks && calState.tasks.length > 0) ||
+      Object.keys(calState.leaves || {}).length > 0 ||
+      Object.keys(calState.customHolidays || {}).length > 0;
+
+    // [안전장치 1] 서버에 기존 일정이 있었던 상태에서 명시적 초기화 승인 없이 갑자기 전체가 비워졌을 때 자동 덮어쓰기 차단
+    if (cloudHadDataRef.current && !currentHasRecords && !explicitResetApprovedRef.current) {
+      setSyncStatus('error');
+      showToast(
+        '🛡️ 기존 클라우드 일정을 보호하기 위해 빈 데이터 자동 덮어쓰기가 차단되었습니다. 새로고침하여 서버 일정을 다시 불러오세요.'
+      );
+      return;
+    }
+
     setSyncStatus('saving');
     const timer = setTimeout(async () => {
       try {
@@ -742,6 +863,9 @@ function App() {
           clientId: clientIdRef.current
         });
         lastCloudJsonRef.current = json;
+        if (currentHasRecords) {
+          cloudHadDataRef.current = true;
+        }
         setSyncStatus('saved');
         setLastSyncTime(nowHHMM());
       } catch (err) {
@@ -1294,6 +1418,11 @@ function App() {
         nextAnnualLeaveByYear[activeYear] === undefined
       ) {
         nextAnnualLeaveByYear[activeYear] = Number(restoredData.totalAnnualLeave);
+      }
+
+      // 복원 실행 시 클라우드 쓰기 잠금이 걸려 있었다면 해제하여 복원본이 정상 업로드되도록 허용
+      if (FB && authUser) {
+        cloudReadyRef.current = true;
       }
 
       commitCalendarChange({
